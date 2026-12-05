@@ -25,6 +25,10 @@ const CITIES = {
       sien: 'De Sien',
     },
   },
+  haarlem: {
+    name: 'Haarlem',
+    theaters: { schuur: 'Schuur', filmkoepel: 'Filmkoepel' },
+  },
 };
 
 // Websites van de bioscopen, als terugval wanneer een voorstelling geen eigen link heeft
@@ -36,6 +40,8 @@ const THEATER_SITES = {
   springhaver: 'https://www.springhaver.nl/',
   slachtstraat: 'https://www.slachtstraat.nl/',
   sien: 'https://desienfilm.nl/',
+  schuur: 'https://www.schuur.nl/',
+  filmkoepel: 'https://filmhallen.nl/filmkoepel/',
 };
 
 const youtubeTrailerSearch = (title, year) =>
@@ -209,6 +215,24 @@ export default function CinevilleFinder() {
       theaterLabel: 'bg-cyan-500/15 text-cyan-300',
       rowHover: 'hover:bg-cyan-500/5',
       leftBorder: 'border-l-cyan-400',
+    },
+    schuur: {
+      activeBg: 'bg-lime-500/10 border-lime-500/40 text-lime-300',
+      dot: 'bg-lime-400',
+      timeBg: 'bg-lime-500/10 border-lime-500/25',
+      timeText: 'text-lime-300',
+      theaterLabel: 'bg-lime-500/15 text-lime-300',
+      rowHover: 'hover:bg-lime-500/5',
+      leftBorder: 'border-l-lime-400',
+    },
+    filmkoepel: {
+      activeBg: 'bg-fuchsia-500/10 border-fuchsia-500/40 text-fuchsia-300',
+      dot: 'bg-fuchsia-400',
+      timeBg: 'bg-fuchsia-500/10 border-fuchsia-500/25',
+      timeText: 'text-fuchsia-300',
+      theaterLabel: 'bg-fuchsia-500/15 text-fuchsia-300',
+      rowHover: 'hover:bg-fuchsia-500/5',
+      leftBorder: 'border-l-fuchsia-400',
     },
   };
 
@@ -598,7 +622,7 @@ export default function CinevilleFinder() {
             <label className="flex items-center gap-2 text-[10px] font-bold text-white/30 uppercase tracking-widest mb-3">
               <MapPin className="w-3 h-3" /> Stad
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {Object.entries(CITIES).map(([key, c]) => (
                 <button
                   key={key}
@@ -732,7 +756,7 @@ export default function CinevilleFinder() {
             <label className="flex items-center gap-2 text-[10px] font-bold text-white/30 uppercase tracking-widest mb-3">
               <MapPin className="w-3 h-3" /> Bioscoop
             </label>
-            <div className={`grid gap-2 ${cityTheaters.length === 4 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            <div className={`grid gap-2 ${cityTheaters.length % 2 === 0 ? 'grid-cols-2' : 'grid-cols-3'}`}>
               {cityTheaters.map((theater) => (
                 <button
                   key={theater}
