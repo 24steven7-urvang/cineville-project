@@ -106,9 +106,18 @@ exports.handler = async function (event) {
       const langParts = [show.attributes?.languageVersion, Array.isArray(subs) ? subs.join(', ') : subs].filter(Boolean);
       const language = langParts.length > 0 ? langParts.join(' · ') : null;
 
+      const production = show._embedded?.production;
+      const directors = production?.attributes?.directors;
+
       return {
         id: show.id,
-        title: show._embedded?.production?.title || show.productionHint?.title || '–',
+        title: production?.title || show.productionHint?.title || '–',
+        slug: production?.slug || null,
+        year: production?.attributes?.releaseYear || null,
+        director: Array.isArray(directors) && directors.length > 0 ? directors.join(', ') : null,
+        description: production?.localizableAttributes?.shortDescription || null,
+        cover: production?.assets?.cover?.url || production?.assets?.poster?.url || null,
+        trailer: production?.assets?.trailer?.url || null,
         time,
         theater,
         duration,
