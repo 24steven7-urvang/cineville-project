@@ -41,7 +41,7 @@ const THEATER_SITES = {
   slachtstraat: 'https://www.slachtstraat.nl/',
   sien: 'https://desienfilm.nl/',
   schuur: 'https://www.schuur.nl/',
-  filmkoepel: 'https://filmhallen.nl/filmkoepel/',
+  filmkoepel: 'https://filmkoepel.nl/',
 };
 
 const youtubeTrailerSearch = (title, year) =>
