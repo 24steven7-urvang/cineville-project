@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { Calendar, Film, Clock, MapPin, Train, Ticket, Search, X } from 'lucide-react';
+import { Calendar, Film, Clock, MapPin, Train, Ticket, Search, X, Play, ExternalLink } from 'lucide-react';
 
 const todayAmsterdam = () =>
   new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
@@ -26,6 +26,25 @@ const CITIES = {
     },
   },
 };
+
+// Websites van de bioscopen, als terugval wanneer een voorstelling geen eigen link heeft
+const THEATER_SITES = {
+  kino: 'https://kinorotterdam.nl/',
+  cinerama: 'https://cineramabios.nl/',
+  lantaren: 'https://www.lantarenvenster.nl/',
+  hartlooper: 'https://www.hartlooper.nl/',
+  springhaver: 'https://www.springhaver.nl/',
+  slachtstraat: 'https://www.slachtstraat.nl/',
+  sien: 'https://desienfilm.nl/',
+};
+
+const youtubeTrailerSearch = (title, year) =>
+  `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    [title, year, 'trailer'].filter(Boolean).join(' ')
+  )}`;
+
+// Kleinere versie van de Cineville-afbeelding laden via imgix
+const coverUrl = (url) => (url ? `${url}?w=800&h=450&fit=crop&auto=format` : null);
 
 const CITY_STORAGE_KEY = 'cineville-city';
 
@@ -64,6 +83,8 @@ export default function CinevilleFinder() {
   const [searchShows, setSearchShows] = useState([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
+  // Titel van de film waarvan de trailer openstaat; wisselen van film sluit hem vanzelf
+  const [trailerFor, setTrailerFor] = useState(null);
 
   // Gekozen stad onthouden voor de volgende keer
   useEffect(() => {
@@ -320,6 +341,162 @@ export default function CinevilleFinder() {
 
   const searchShowCount = searchResults.reduce((sum, day) => sum + day.shows.length, 0);
   const searchFilmCount = new Set(searchResults.flatMap((day) => day.shows.map((f) => f.title))).size;
+
+  // Filmkaart: verschijnt als je op één film filtert, met links naar de bioscoop en de trailer
+  const renderFilmPanel = (shows) => {
+    if (shows.length === 0) return null;
+    const film = shows.find((s) => s.cover || s.trailer || s.description) || shows[0];
+    const trailer = shows.find((s) => s.trailer)?.trailer;
+    const cover = coverUrl(shows.find((s) => s.cover)?.cover);
+    const trailerOpen = trailerFor === film.title;
+    const setTrailerOpen = (open) => setTrailerFor(open ? film.title : null);
+    const cinevilleUrl = film.slug ? `https://www.cineville.nl/films/${film.slug}` : null;
+
+    // Per bioscoop de eerste voorstelling: die link gaat naar de film op de site van de bioscoop zelf
+    const theaterLinks = [];
+    const seen = new Set();
+    [...shows]
+      .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
+      .forEach((show) => {
+        if (seen.has(show.theater)) return;
+        seen.add(show.theater);
+        theaterLinks.push({
+          theater: show.theater,
+          url: show.ticketingUrl || THEATER_SITES[show.theater],
+          isShowLink: Boolean(show.ticketingUrl),
+        });
+      });
+
+    const buttonBase =
+      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors';
+
+    return (
+      <div className="rounded-2xl overflow-hidden border border-white/10 bg-white/[0.04] mb-4">
+        {trailer && trailerOpen ? (
+          <video
+            key={trailer}
+            src={trailer}
+            poster={cover || undefined}
+            controls
+            autoPlay
+            playsInline
+            className="w-full aspect-video bg-black"
+          />
+        ) : (
+          cover && (
+            <button
+              type="button"
+              onClick={() => trailer && setTrailerOpen(true)}
+              className={`relative block w-full aspect-video bg-black/40 ${trailer ? 'cursor-pointer group/cover' : 'cursor-default'}`}
+              aria-label={trailer ? 'Trailer afspelen' : undefined}
+              tabIndex={trailer ? 0 : -1}
+            >
+              <img src={cover} alt="" className="w-full h-full object-cover" loading="lazy" />
+              {trailer && (
+                <span className="absolute inset-0 flex items-center justify-center bg-black/25 group-hover/cover:bg-black/10 transition-colors">
+                  <span className="w-14 h-14 rounded-full bg-red-600/90 flex items-center justify-center shadow-lg shadow-black/40">
+                    <Play className="w-6 h-6 text-white fill-white ml-0.5" />
+                  </span>
+                </span>
+              )}
+            </button>
+          )
+        )}
+
+        <div className="px-5 py-4 space-y-3">
+          <div>
+            <h2 className="text-lg font-black leading-tight text-white">
+              {cinevilleUrl ? (
+                <a
+                  href={cinevilleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-red-300 transition-colors"
+                  title="Bekijk de film op Cineville"
+                >
+                  {film.title}
+                </a>
+              ) : (
+                film.title
+              )}
+              {film.year && <span className="ml-2 text-white/35 font-semibold text-sm">{film.year}</span>}
+            </h2>
+            {film.director && <p className="text-xs text-white/40 mt-1">Regie: {film.director}</p>}
+            {film.description && (
+              <p className="text-sm text-white/60 mt-2 leading-relaxed">{film.description}</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {trailer ? (
+              <button
+                type="button"
+                onClick={() => setTrailerOpen(!trailerOpen)}
+                className={`${buttonBase} bg-red-600 border-red-500 text-white hover:bg-red-500`}
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                {trailerOpen ? 'Trailer sluiten' : 'Bekijk trailer'}
+              </button>
+            ) : (
+              <a
+                href={youtubeTrailerSearch(film.title, film.year)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`${buttonBase} bg-red-600 border-red-500 text-white hover:bg-red-500`}
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                Trailer op YouTube
+              </a>
+            )}
+            {cinevilleUrl && (
+              <a
+                href={cinevilleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`${buttonBase} bg-white/5 border-white/15 text-white/70 hover:bg-white/10 hover:text-white`}
+              >
+                Cineville
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {trailer && (
+              <a
+                href={youtubeTrailerSearch(film.title, film.year)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`${buttonBase} bg-white/5 border-white/15 text-white/70 hover:bg-white/10 hover:text-white`}
+              >
+                YouTube
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+
+          <div>
+            <p className="text-[10px] font-bold text-white/30 uppercase tracking-widest mb-2">
+              Naar de bioscoop
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {theaterLinks.map(({ theater, url, isShowLink }) => (
+                <a
+                  key={theater}
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${buttonBase} ${theaterConfig[theater].activeBg} hover:brightness-125`}
+                  title={isShowLink ? `${film.title} bij ${theaterNames[theater]}` : `Website van ${theaterNames[theater]}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${theaterConfig[theater].dot}`} />
+                  {theaterNames[theater]}
+                  <ExternalLink className="w-3 h-3 opacity-60" />
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const renderShow = (film, isActive, onTitleClick, titleHint) => {
     const cfg = theaterConfig[film.theater];
@@ -647,6 +824,9 @@ export default function CinevilleFinder() {
               </div>
             )}
 
+            {!searchLoading && !searchError && searchFilmCount === 1 &&
+              renderFilmPanel(searchResults.flatMap((day) => day.shows))}
+
             {!searchLoading && !searchError && searchShowCount > 0 && (
               <div className="space-y-4">
                 {searchResults.map((day) => (
@@ -718,6 +898,9 @@ export default function CinevilleFinder() {
               </div>
             )}
 
+            {!loading && !error && selectedFilm &&
+              renderFilmPanel(films.filter((film) => film.title === selectedFilm))}
+
             {!loading && !error && filteredFilms.length > 0 && (
               <div className="rounded-2xl overflow-hidden border border-white/10 bg-white/[0.03] divide-y divide-white/[0.06]">
                 {filteredFilms.map((film) => {
@@ -737,7 +920,7 @@ export default function CinevilleFinder() {
         {/* Footer */}
         <footer className="pt-2 pb-6 text-center">
           <p className="text-[11px] text-white/20 font-medium">
-            Reserveer met je Cineville-pas · klik op een film voor kaartjes
+            Reserveer met je Cineville-pas · klik op een film voor trailer en bioscoopsite
           </p>
         </footer>
       </main>
