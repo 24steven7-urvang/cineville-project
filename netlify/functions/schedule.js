@@ -13,9 +13,81 @@ const CITIES = {
   },
 };
 
+// Steden waarvan we de venue-ID's (nog) niet kennen: die zoeken we op via de
+// slug van de bioscoop op cineville.nl (cineville.nl/bioscopen/{slug}).
+const CITY_SLUGS = {
+  haarlem: {
+    schuur: 'schuur',
+    filmkoepel: 'filmkoepel',
+  },
+};
+
+const API = 'https://api.cineville.nl';
+
+// Gevonden ID's bewaren zolang de functie warm is
+const slugCache = new Map();
+
+const venueList = (json) =>
+  json?._embedded?.venues || json?._embedded?.items || (Array.isArray(json) ? json : []);
+
+const fetchJson = async (url) => {
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+};
+
+const resolveSlugs = async (slugMap) => {
+  const wanted = new Map(Object.entries(slugMap).map(([theater, slug]) => [slug, theater]));
+  const found = {};
+  const seen = [];
+  const take = (venues) => {
+    for (const v of venues) {
+      if (v?.slug) seen.push(v.slug);
+      const theater = wanted.get(v?.slug);
+      if (theater && v.id) found[v.id] = theater;
+    }
+  };
+
+  // Eerst gericht filteren op slug; daarna de hele lijst doorlopen als het filter niet werkt
+  const slugs = [...wanted.keys()];
+  const filtered = new URLSearchParams();
+  slugs.forEach((slug) => filtered.append('slug[in][]', slug));
+  filtered.set('page[limit]', '100');
+  take(venueList(await fetchJson(`${API}/venues?${filtered}`)));
+
+  for (let page = 0; Object.keys(found).length < slugs.length && page < 10; page++) {
+    const params = new URLSearchParams({ 'page[limit]': '100', 'page[offset]': String(page * 100) });
+    const venues = venueList(await fetchJson(`${API}/venues?${params}`));
+    take(venues);
+    if (venues.length < 100) break;
+  }
+  return { found, seen: [...new Set(seen)] };
+};
+
+const theaterMapFor = async (city) => {
+  if (CITIES[city]) return CITIES[city];
+  const slugMap = CITY_SLUGS[city];
+  if (!slugMap) return null;
+  if (slugCache.has(city)) return slugCache.get(city);
+  const { found, seen } = await resolveSlugs(slugMap);
+  if (Object.keys(found).length === 0) {
+    throw Object.assign(new Error('Bioscopen niet gevonden bij Cineville.'), { status: 502, seen });
+  }
+  slugCache.set(city, found);
+  return found;
+};
+
 exports.handler = async function (event) {
   const city = event.queryStringParameters?.city || 'rotterdam';
-  const THEATER_MAP = CITIES[city];
+  let THEATER_MAP;
+  try {
+    THEATER_MAP = await theaterMapFor(city);
+  } catch (err) {
+    return {
+      statusCode: err.status || 502,
+      body: JSON.stringify({ error: err.message, gevondenSlugs: err.seen?.slice(0, 200) }),
+    };
+  }
   if (!THEATER_MAP) {
     return {
       statusCode: 400,
@@ -36,7 +108,6 @@ exports.handler = async function (event) {
 
   // Cineville's old /api/graphql endpoint is gone. The website itself reads
   // from the CultureKit REST API, so we use that too.
-  const API = 'https://api.cineville.nl';
   const PAGE_LIMIT = 100;
 
   // The API returns at most 100 events and offers no next-page link, so we
