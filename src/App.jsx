@@ -172,6 +172,7 @@ export default function CinevilleFinder() {
   const [selectedFilm, setSelectedFilm] = useState(null);
   const [searchTerm, setSearchTerm] = useState(init.search);
   const [searchShows, setSearchShows] = useState([]);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
   // Titel van de film waarvan de trailer openstaat; wisselen van film sluit hem vanzelf
@@ -468,6 +469,25 @@ export default function CinevilleFinder() {
 
     return () => { cancelled = true; };
   }, [searchActive, searchDaysKey, loadDay]);
+
+  // Keuzelijst: films die draaien, op de gekozen dag (of de hele week zodra je zoekt), gefilterd op wat je typt
+  const suggestions = useMemo(() => {
+    const pool = searchActive ? searchShows : films;
+    const counts = new Map();
+    pool.forEach((show) => {
+      if (!selectedTheaters[show.theater]) return;
+      if (searchQuery && !normalize(show.title).includes(searchQuery)) return;
+      counts.set(show.title, (counts.get(show.title) || 0) + 1);
+    });
+    return [...counts.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0], 'nl'))
+      .map(([title, count]) => ({ title, count }));
+  }, [searchActive, searchShows, films, selectedTheaters, searchQuery]);
+
+  const showSuggestions =
+    searchFocused &&
+    suggestions.length > 0 &&
+    !(suggestions.length === 1 && normalize(suggestions[0].title) === searchQuery);
 
   const searchResults = useMemo(() => {
     if (!searchActive) return [];
@@ -917,9 +937,14 @@ export default function CinevilleFinder() {
                 type="search"
                 enterKeyHint="search"
                 autoComplete="off"
-                placeholder="Titel of deel van de titel"
+                placeholder="Typ een titel of kies uit de lijst"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setSearchFocused(false)}
+                role="combobox"
+                aria-expanded={showSuggestions}
+                aria-controls="film-suggestions"
                 className="w-full pl-9 pr-10 py-2 rounded-lg bg-white/5 text-white/85 placeholder:text-white/25 border border-white/10 focus:border-red-500/50 focus:outline-none text-base font-medium [&::-webkit-search-cancel-button]:hidden"
               />
               {searchTerm && (
@@ -932,7 +957,35 @@ export default function CinevilleFinder() {
                 </button>
               )}
             </div>
+            {showSuggestions && (
+              <ul
+                id="film-suggestions"
+                className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-white/10 bg-neutral-900/95 divide-y divide-white/[0.06]"
+              >
+                {suggestions.map(({ title, count }) => (
+                  <li key={title}>
+                    <button
+                      type="button"
+                      // pointerdown i.p.v. click, zodat het veld zijn focus niet kwijtraakt voordat de keuze telt
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        setSearchTerm(title);
+                        setSearchFocused(false);
+                        e.currentTarget.closest('div').querySelector('input')?.blur();
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-sm text-white/80 hover:bg-white/10 transition-colors"
+                    >
+                      <span className="truncate">{title}</span>
+                      <span className="flex-shrink-0 text-[11px] text-white/30">
+                        {count}×
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             <p className="text-[11px] text-white/25 mt-2">
+              {searchTerm ? '' : `Kies een film van ${formatDate(selectedDate)} of typ een titel. `}
               Zoekt de komende week, t/m {formatDate(searchDays[searchDays.length - 1])}
             </p>
           </div>
