@@ -9,6 +9,21 @@ const normalize = (str) =>
   str.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
 const DAY_LABELS = ['Vandaag', 'Morgen', 'Overmorgen'];
+const SEARCH_DAYS = 7;
+
+// Tijdvenster in minuten sinds middernacht; 1440 betekent "geen einde"
+const DAY_END = 1440;
+const TIME_PRESETS = [
+  { key: 'alles', label: 'Hele dag', from: 0, to: DAY_END },
+  { key: 'ochtend', label: 'Ochtend', from: 0, to: 690 },
+  { key: 'middag', label: 'Middag', from: 720, to: 990 },
+  { key: 'avond', label: 'Avond', from: 1020, to: DAY_END },
+];
+// Opties voor "klaar uiterlijk": 18:00 t/m 02:00 (na middernacht telt door als 24:00+)
+const END_OPTIONS = Array.from({ length: 17 }, (_, i) => 1080 + i * 30);
+
+const minutesToLabel = (min) =>
+  `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
 // Cineville-bioscopen per stad; de sleutels komen overeen met netlify/functions/schedule.js
 const CITIES = {
@@ -53,54 +68,160 @@ const youtubeTrailerSearch = (title, year) =>
 const coverUrl = (url) => (url ? `${url}?w=800&h=450&fit=crop&auto=format` : null);
 
 const CITY_STORAGE_KEY = 'cineville-city';
+const FILTER_STORAGE_KEY = 'cineville-filters';
 
-const loadSavedCity = () => {
+const ALL_THEATERS = Object.values(CITIES).flatMap((c) => Object.keys(c.theaters));
+
+const readSaved = () => {
   try {
-    const saved = localStorage.getItem(CITY_STORAGE_KEY);
-    return CITIES[saved] ? saved : 'rotterdam';
+    return JSON.parse(localStorage.getItem(FILTER_STORAGE_KEY)) || {};
   } catch {
-    return 'rotterdam';
+    return {};
   }
+};
+
+const toMinutes = (value, fallback, min, max) => {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+};
+
+// Begintoestand: de link (URL) wint van wat de vorige keer is onthouden
+const loadSettings = (todayStr) => {
+  const saved = readSaved();
+  let params;
+  try {
+    params = new URLSearchParams(window.location.search);
+  } catch {
+    params = new URLSearchParams();
+  }
+
+  let savedCity = null;
+  try {
+    savedCity = localStorage.getItem(CITY_STORAGE_KEY);
+  } catch {
+    // negeren
+  }
+  const city = CITIES[params.get('stad')] ? params.get('stad') : CITIES[savedCity] ? savedCity : 'rotterdam';
+
+  const theaters = Object.fromEntries(
+    ALL_THEATERS.map((t) => [t, saved.theaters && saved.theaters[t] === false ? false : true])
+  );
+  if (params.get('bios')) {
+    const enabled = params.get('bios').split(',');
+    Object.keys(CITIES[city].theaters).forEach((t) => {
+      theaters[t] = enabled.includes(t);
+    });
+  }
+
+  const travelBy = {};
+  const rt = params.get('rt');
+  const savedTravelBy = rt === null ? saved.travelBy || {} : {};
+  Object.entries(savedTravelBy).forEach(([t, v]) => {
+    if (ALL_THEATERS.includes(t) && Number.isFinite(parseInt(v, 10))) travelBy[t] = String(parseInt(v, 10));
+  });
+  (rt || '').split(',').forEach((pair) => {
+    const [t, v] = pair.split(':');
+    if (ALL_THEATERS.includes(t) && Number.isFinite(parseInt(v, 10))) travelBy[t] = String(parseInt(v, 10));
+  });
+
+  const from = toMinutes(params.get('van') ?? saved.from, 0, 0, DAY_END);
+  const to = toMinutes(params.get('tot') ?? saved.to, DAY_END, 0, DAY_END);
+  const endRaw = params.get('klaar') ?? saved.endBy;
+  const endBy = endRaw ? toMinutes(endRaw, null, 0, 2000) : null;
+  const reis = params.get('reis') ?? saved.reis ?? '';
+  const view = (params.get('weergave') ?? saved.view) === 'tijd' ? 'tijd' : 'film';
+
+  const date = params.get('datum');
+  const maxDate = new Date(Date.now() + 30 * 86400000).toLocaleDateString('sv-SE', {
+    timeZone: 'Europe/Amsterdam',
+  });
+  const validDate = date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= todayStr && date <= maxDate;
+
+  return {
+    city,
+    theaters,
+    from: Math.min(from, to),
+    to: Math.max(from, to),
+    endBy,
+    travelMinutes: /^\d{0,3}$/.test(reis) ? reis : '',
+    travelBy,
+    view,
+    date: validDate ? date : todayStr,
+    search: params.get('zoek') || '',
+  };
 };
 
 export default function CinevilleFinder() {
   const todayStr = todayAmsterdam();
 
-  const [city, setCity] = useState(loadSavedCity);
-  const [selectedDate, setSelectedDate] = useState(todayStr);
+  const [init] = useState(() => loadSettings(todayStr));
+
+  const [city, setCity] = useState(init.city);
+  const [selectedDate, setSelectedDate] = useState(init.date);
   const [customDate, setCustomDate] = useState('');
-  const [selectedTheaters, setSelectedTheaters] = useState(() =>
-    Object.fromEntries(
-      Object.values(CITIES).flatMap((c) => Object.keys(c.theaters)).map((t) => [t, true])
-    )
-  );
-  const [selectedDayParts, setSelectedDayParts] = useState({
-    ochtend: true,
-    middag: true,
-    vooravond: true,
-    avond: true,
-  });
-  const [travelMinutes, setTravelMinutes] = useState('');
+  const [selectedTheaters, setSelectedTheaters] = useState(init.theaters);
+  const [timeFrom, setTimeFrom] = useState(init.from);
+  const [timeTo, setTimeTo] = useState(init.to);
+  const [endBy, setEndBy] = useState(init.endBy);
+  const [travelMinutes, setTravelMinutes] = useState(init.travelMinutes);
+  const [travelBy, setTravelBy] = useState(init.travelBy);
+  const [view, setView] = useState(init.view);
   const [films, setFilms] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [selectedFilm, setSelectedFilm] = useState(null);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(init.search);
   const [searchShows, setSearchShows] = useState([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
   // Titel van de film waarvan de trailer openstaat; wisselen van film sluit hem vanzelf
   const [trailerFor, setTrailerFor] = useState(null);
 
-  // Gekozen stad onthouden voor de volgende keer
+  // Filters onthouden voor de volgende keer en in de link zetten, zodat je een selectie kunt delen
   useEffect(() => {
+    const theaterKeys = Object.keys(CITIES[city].theaters);
+    const params = new URLSearchParams();
+    params.set('stad', city);
+    if (selectedDate !== todayStr) params.set('datum', selectedDate);
+    if (searchTerm.trim()) params.set('zoek', searchTerm.trim());
+    if (theaterKeys.some((t) => !selectedTheaters[t])) {
+      params.set('bios', theaterKeys.filter((t) => selectedTheaters[t]).join(','));
+    }
+    if (timeFrom > 0) params.set('van', String(timeFrom));
+    if (timeTo < DAY_END) params.set('tot', String(timeTo));
+    if (endBy) params.set('klaar', String(endBy));
+    if (travelMinutes) params.set('reis', travelMinutes);
+    const rt = theaterKeys
+      .filter((t) => travelBy[t] !== undefined && travelBy[t] !== '')
+      .map((t) => `${t}:${travelBy[t]}`)
+      .join(',');
+    if (rt) params.set('rt', rt);
+    if (view !== 'film') params.set('weergave', view);
+
+    try {
+      window.history.replaceState(null, '', `?${params.toString()}`);
+    } catch {
+      // geen geschiedenis beschikbaar: de link blijft gewoon hetzelfde
+    }
     try {
       localStorage.setItem(CITY_STORAGE_KEY, city);
+      localStorage.setItem(
+        FILTER_STORAGE_KEY,
+        JSON.stringify({
+          theaters: selectedTheaters,
+          from: timeFrom,
+          to: timeTo,
+          endBy,
+          reis: travelMinutes,
+          travelBy,
+          view,
+        })
+      );
     } catch {
-      // Opslaan mag mislukken (bijv. privémodus); de app werkt dan gewoon met Rotterdam
+      // Opslaan mag mislukken (bijv. privémodus); de app werkt dan gewoon zonder geheugen
     }
     document.title = `Cineville ${CITIES[city].name}`;
-  }, [city]);
+  }, [city, selectedDate, todayStr, searchTerm, selectedTheaters, timeFrom, timeTo, endBy, travelMinutes, travelBy, view]);
 
   // Programmering per stad en dag onthouden, zodat zoeken en wisselen van datum niet steeds opnieuw laadt
   const scheduleCache = useRef(new Map());
@@ -150,7 +271,6 @@ export default function CinevilleFinder() {
 
   const theaterNames = CITIES[city].theaters;
   const cityTheaters = Object.keys(theaterNames);
-  const dayPartNames = { ochtend: 'Ochtend', middag: 'Middag', vooravond: 'Vooravond', avond: 'Avond' };
 
   const theaterConfig = {
     kino: {
@@ -236,21 +356,19 @@ export default function CinevilleFinder() {
     },
   };
 
-  const getDayPartForTime = (timeStr) => {
-    const [hours] = timeStr.split(':').map(Number);
-    if (hours < 12) return 'ochtend';
-    if (hours < 16) return 'middag';
-    if (hours < 17) return 'vooravond';
-    return 'avond';
-  };
-
   const timeToMinutes = (timeStr) => {
     const [h, m] = timeStr.split(':').map(Number);
     return h * 60 + m;
   };
 
-  // Vanaf welk tijdstip (in minuten) je vandaag nog op tijd kunt zijn, inclusief reistijd
-  const getTodayCutoffMinutes = () => {
+  // Reistijd naar een bioscoop: eigen waarde als die is ingevuld, anders de standaard
+  const travelFor = (theater) => {
+    const own = parseInt(travelBy[theater], 10);
+    if (Number.isFinite(own)) return own;
+    return parseInt(travelMinutes, 10) || 0;
+  };
+
+  const getNowMinutes = () => {
     const amsterdamTime = new Date().toLocaleTimeString('nl-NL', {
       timeZone: 'Europe/Amsterdam',
       hour: '2-digit',
@@ -258,29 +376,36 @@ export default function CinevilleFinder() {
       hour12: false,
     });
     const [h, m] = amsterdamTime.split(':').map(Number);
-    return h * 60 + m + (parseInt(travelMinutes) || 0);
+    return h * 60 + m;
   };
 
-  // Bioscoop-, dagdeel- en reistijdfilters, gedeeld door de dagweergave en het zoeken
-  const passesFilters = (film, date, cutoffMinutes) =>
-    selectedTheaters[film.theater] &&
-    selectedDayParts[getDayPartForTime(film.time)] &&
-    (date !== todayStr || timeToMinutes(film.time) >= cutoffMinutes);
+  // Bioscoop-, tijdvenster-, eindtijd- en reistijdfilters, gedeeld door de dagweergave en het zoeken
+  const passesFilters = (film, date, nowMinutes) => {
+    if (!selectedTheaters[film.theater]) return false;
+    const start = timeToMinutes(film.time);
+    if (start < timeFrom || (timeTo < DAY_END && start > timeTo)) return false;
+    if (endBy && film.duration && start + film.duration > endBy) return false;
+    if (date === todayStr && start < nowMinutes + travelFor(film.theater)) return false;
+    return true;
+  };
 
   const filteredFilms = useMemo(() => {
-    const cutoffMinutes = getTodayCutoffMinutes();
+    const nowMinutes = getNowMinutes();
     return films
       .filter((film) => !selectedFilm || film.title === selectedFilm)
-      .filter((film) => passesFilters(film, selectedDate, cutoffMinutes))
+      .filter((film) => passesFilters(film, selectedDate, nowMinutes))
       .sort((a, b) => a.time.localeCompare(b.time));
-  }, [films, selectedTheaters, selectedDayParts, travelMinutes, selectedDate, selectedFilm]);
+  }, [films, selectedTheaters, timeFrom, timeTo, endBy, travelMinutes, travelBy, selectedDate, selectedFilm]);
 
   const toggleTheater = (t) => setSelectedTheaters((p) => ({ ...p, [t]: !p[t] }));
-  const toggleDayPart = (d) => setSelectedDayParts((p) => ({ ...p, [d]: !p[d] }));
+  const setTravelFor = (t, value) =>
+    setTravelBy((p) => ({ ...p, [t]: value.replace(/\D/g, '').slice(0, 3) }));
+
+  const activePreset = TIME_PRESETS.find((p) => p.from === timeFrom && p.to === timeTo)?.key;
 
   const getNextDays = () => {
     const days = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < SEARCH_DAYS; i++) {
       const d = new Date();
       d.setDate(d.getDate() + i);
       days.push(d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' }));
@@ -315,7 +440,7 @@ export default function CinevilleFinder() {
 
   const isToday = selectedDate === todayStr;
 
-  // Zoeken: doorzoekt vandaag en de komende twee dagen op filmtitel
+  // Zoeken: doorzoekt vandaag en de komende zes dagen op filmtitel
   const searchDays = getNextDays();
   const searchDaysKey = searchDays.join(',');
   const searchQuery = normalize(searchTerm);
@@ -346,22 +471,27 @@ export default function CinevilleFinder() {
 
   const searchResults = useMemo(() => {
     if (!searchActive) return [];
-    const cutoffMinutes = getTodayCutoffMinutes();
+    const nowMinutes = getNowMinutes();
     const matches = searchShows
       .filter((film) => normalize(film.title).includes(searchQuery))
-      .filter((film) => passesFilters(film, film.date, cutoffMinutes));
+      .filter((film) => passesFilters(film, film.date, nowMinutes));
 
     return searchDaysKey
       .split(',')
       .map((date, i) => ({
         date,
-        label: DAY_LABELS[i],
+        label:
+          DAY_LABELS[i] ||
+          new Date(date + 'T12:00:00+01:00').toLocaleDateString('nl-NL', {
+            timeZone: 'Europe/Amsterdam',
+            weekday: 'long',
+          }),
         shows: matches
           .filter((film) => film.date === date)
           .sort((a, b) => a.time.localeCompare(b.time)),
       }))
       .filter((day) => day.shows.length > 0);
-  }, [searchShows, searchQuery, searchActive, searchDaysKey, selectedTheaters, selectedDayParts, travelMinutes]);
+  }, [searchShows, searchQuery, searchActive, searchDaysKey, selectedTheaters, timeFrom, timeTo, endBy, travelMinutes, travelBy]);
 
   const searchShowCount = searchResults.reduce((sum, day) => sum + day.shows.length, 0);
   const searchFilmCount = new Set(searchResults.flatMap((day) => day.shows.map((f) => f.title))).size;
@@ -591,6 +721,137 @@ export default function CinevilleFinder() {
     );
   };
 
+  const groupByFilm = (shows) => {
+    const map = new Map();
+    shows.forEach((show) => {
+      if (!map.has(show.title)) {
+        map.set(show.title, { title: show.title, year: show.year, duration: show.duration, shows: [] });
+      }
+      map.get(show.title).shows.push(show);
+    });
+    return [...map.values()];
+  };
+
+  // Eén film met al zijn tijden per bioscoop bij elkaar
+  const renderGroup = (group, isActive, onTitleClick, titleHint) => {
+    const byTheater = [];
+    group.shows.forEach((show) => {
+      let entry = byTheater.find((t) => t.theater === show.theater);
+      if (!entry) {
+        entry = { theater: show.theater, shows: [] };
+        byTheater.push(entry);
+      }
+      entry.shows.push(show);
+    });
+    const languages = [...new Set(group.shows.map((s) => s.language).filter(Boolean))];
+
+    return (
+      <div key={group.title} className="px-5 py-4">
+        <button
+          onClick={onTitleClick}
+          className="text-left font-bold text-sm leading-snug block w-full text-white/90 hover:text-white transition-colors"
+          title={titleHint}
+        >
+          {group.title}
+          {group.year && <span className="ml-2 text-white/30 font-semibold text-xs">{group.year}</span>}
+          {isActive && <span className="ml-1.5 text-white/40 font-normal text-[11px]">× filter</span>}
+        </button>
+        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+          {group.duration && (
+            <span className="text-[11px] text-white/30 bg-white/[0.06] px-2 py-0.5 rounded-md">
+              {group.duration} min
+            </span>
+          )}
+          {languages.map((language) => (
+            <span key={language} className="text-[11px] text-white/30 bg-white/[0.06] px-2 py-0.5 rounded-md">
+              {language}
+            </span>
+          ))}
+        </div>
+        <div className="mt-3 space-y-2">
+          {byTheater.map(({ theater, shows }) => {
+            const cfg = theaterConfig[theater];
+            return (
+              <div key={theater} className="flex items-start gap-3">
+                <span
+                  className={`flex-shrink-0 w-28 text-[11px] font-bold px-2 py-1 rounded-md truncate ${cfg.theaterLabel}`}
+                >
+                  {theaterNames[theater]}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {shows.map((show) => {
+                    const end = calcEndTime(show.time, show.duration);
+                    const chip = (
+                      <>
+                        <span className={`text-sm font-black tabular-nums ${cfg.timeText}`}>{show.time}</span>
+                        {end && <span className="text-[10px] text-white/30 ml-1.5">tot {end}</span>}
+                      </>
+                    );
+                    const chipClass = `inline-flex items-baseline px-2.5 py-1 rounded-lg border ${cfg.timeBg}`;
+                    return show.ticketingUrl ? (
+                      <a
+                        key={show.id}
+                        href={show.ticketingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`${chipClass} hover:brightness-125`}
+                        title="Kaartjes kopen"
+                      >
+                        {chip}
+                      </a>
+                    ) : (
+                      <span key={show.id} className={chipClass}>
+                        {chip}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  // Lijst met voorstellingen: per film gegroepeerd of als losse regels op tijd
+  const renderShowList = (shows, activeTitle, onTitleClick) =>
+    view === 'film'
+      ? groupByFilm(shows).map((group) =>
+          renderGroup(
+            group,
+            activeTitle === group.title,
+            () => onTitleClick(group.title),
+            activeTitle === group.title ? 'Klik om filter te wissen' : `Alleen "${group.title}" tonen`
+          )
+        )
+      : shows.map((film) => {
+          const isActive = activeTitle === film.title;
+          return renderShow(
+            film,
+            isActive,
+            () => onTitleClick(film.title),
+            isActive ? 'Klik om filter te wissen' : `Alleen "${film.title}" tonen`
+          );
+        });
+
+  const viewToggle = (
+    <div className="inline-flex rounded-lg border border-white/10 overflow-hidden ml-auto" role="group" aria-label="Weergave">
+      {[['film', 'Per film'], ['tijd', 'Op tijd']].map(([key, label]) => (
+        <button
+          key={key}
+          onClick={() => setView(key)}
+          aria-pressed={view === key}
+          className={`px-3 py-1 text-[11px] font-semibold transition-colors ${
+            view === key ? 'bg-white/15 text-white' : 'bg-white/[0.03] text-white/35 hover:text-white/60'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <div className="bg-cinematic min-h-screen text-white relative">
       {/* Header */}
@@ -672,7 +933,7 @@ export default function CinevilleFinder() {
               )}
             </div>
             <p className="text-[11px] text-white/25 mt-2">
-              Zoekt van vandaag t/m {formatDate(searchDays[searchDays.length - 1])}
+              Zoekt de komende week, t/m {formatDate(searchDays[searchDays.length - 1])}
             </p>
           </div>
 
@@ -729,25 +990,45 @@ export default function CinevilleFinder() {
                 placeholder="0"
                 value={travelMinutes}
                 onChange={(e) => setTravelMinutes(e.target.value)}
+                aria-label="Standaard reistijd in minuten"
                 className="w-20 px-3 py-1.5 rounded-lg bg-white/5 text-white/80 border border-white/10 focus:border-red-500/50 focus:outline-none text-sm font-medium text-center"
               />
-              <span className="text-sm text-white/35">minuten</span>
-              {(isToday || searchActive) && travelMinutes && parseInt(travelMinutes) > 0 && (
+              <span className="text-sm text-white/35">minuten, voor elke bioscoop</span>
+              {(isToday || searchActive) && parseInt(travelMinutes) > 0 && (
                 <span className="text-xs text-white/35 bg-white/5 border border-white/10 px-2.5 py-1 rounded-lg">
                   {searchActive ? 'Vandaag films vanaf' : 'Films vanaf'}{' '}
                   <span className="font-bold text-white/65">
-                    {(() => {
-                      const now = new Date();
-                      const cutoff = new Date(now.getTime() + parseInt(travelMinutes) * 60000);
-                      return cutoff.toLocaleTimeString('nl-NL', {
-                        timeZone: 'Europe/Amsterdam',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      });
-                    })()}
+                    {minutesToLabel(getNowMinutes() + parseInt(travelMinutes))}
                   </span>
                 </span>
               )}
+            </div>
+            <p className="text-[11px] text-white/25 mt-3 mb-2">
+              Ligt een bioscoop dichterbij of verder weg? Vul hier een eigen reistijd in.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {cityTheaters.map((theater) => (
+                <label
+                  key={theater}
+                  className={`flex items-center gap-2 text-xs font-semibold ${
+                    selectedTheaters[theater] ? 'text-white/60' : 'text-white/20'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${theaterConfig[theater].dot}`} />
+                  <span className="flex-1 truncate">{theaterNames[theater]}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="120"
+                    placeholder={travelMinutes || '0'}
+                    value={travelBy[theater] ?? ''}
+                    onChange={(e) => setTravelFor(theater, e.target.value)}
+                    aria-label={`Reistijd naar ${theaterNames[theater]} in minuten`}
+                    className="w-16 px-2 py-1 rounded-lg bg-white/5 text-white/80 border border-white/10 focus:border-red-500/50 focus:outline-none text-sm font-medium text-center"
+                  />
+                  <span className="text-white/30 w-6">min</span>
+                </label>
+              ))}
             </div>
           </div>
 
@@ -774,32 +1055,102 @@ export default function CinevilleFinder() {
             </div>
           </div>
 
-          {/* Dagdeel */}
+          {/* Tijdvenster */}
           <div className="px-5 py-4">
             <label className="flex items-center gap-2 text-[10px] font-bold text-white/30 uppercase tracking-widest mb-3">
-              <Clock className="w-3 h-3" /> Dagdeel
+              <Clock className="w-3 h-3" /> Begintijd
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {['ochtend', 'middag', 'vooravond', 'avond'].map((dayPart) => (
+            <div className="flex flex-wrap gap-2 mb-4">
+              {TIME_PRESETS.map((preset) => (
                 <button
-                  key={dayPart}
-                  onClick={() => toggleDayPart(dayPart)}
-                  className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all border text-left ${
-                    selectedDayParts[dayPart]
+                  key={preset.key}
+                  onClick={() => { setTimeFrom(preset.from); setTimeTo(preset.to); }}
+                  aria-pressed={activePreset === preset.key}
+                  className={`py-1.5 px-3 rounded-lg text-xs font-semibold transition-all border ${
+                    activePreset === preset.key
                       ? 'bg-red-500/10 border-red-500/30 text-red-300'
-                      : 'bg-white/[0.03] border-white/8 text-white/20'
+                      : 'bg-white/[0.03] border-white/8 text-white/35 hover:text-white/60'
                   }`}
                 >
-                  <div className="font-bold">{dayPartNames[dayPart]}</div>
-                  <div className="opacity-55 font-normal mt-0.5 text-[10px]">
-                    {dayPart === 'ochtend' && 'tot 12:00'}
-                    {dayPart === 'middag' && '12:00–16:00'}
-                    {dayPart === 'vooravond' && '16:00–17:00'}
-                    {dayPart === 'avond' && 'na 17:00'}
-                  </div>
+                  {preset.label}
                 </button>
               ))}
             </div>
+            <p className="text-sm text-white/70 font-semibold mb-2">
+              {timeFrom === 0 && timeTo === DAY_END
+                ? 'Begint op elk tijdstip'
+                : `Begint ${timeFrom > 0 ? `vanaf ${minutesToLabel(timeFrom)}` : ''}${
+                    timeFrom > 0 && timeTo < DAY_END ? ' en ' : ''
+                  }${timeTo < DAY_END ? `uiterlijk om ${minutesToLabel(timeTo)}` : ''}`}
+            </p>
+            <div className="space-y-2">
+              <label className="flex items-center gap-3 text-[11px] text-white/35">
+                <span className="w-12">Vanaf</span>
+                <input
+                  type="range"
+                  min="0"
+                  max={DAY_END}
+                  step="30"
+                  value={timeFrom}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setTimeFrom(v);
+                    if (v > timeTo) setTimeTo(v);
+                  }}
+                  aria-label="Begint vanaf"
+                  className="flex-1 accent-red-500"
+                />
+                <span className="w-11 text-right tabular-nums text-white/55">{minutesToLabel(timeFrom)}</span>
+              </label>
+              <label className="flex items-center gap-3 text-[11px] text-white/35">
+                <span className="w-12">Tot</span>
+                <input
+                  type="range"
+                  min="0"
+                  max={DAY_END}
+                  step="30"
+                  value={timeTo}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setTimeTo(v);
+                    if (v < timeFrom) setTimeFrom(v);
+                  }}
+                  aria-label="Begint uiterlijk om"
+                  className="flex-1 accent-red-500"
+                />
+                <span className="w-11 text-right tabular-nums text-white/55">
+                  {timeTo >= DAY_END ? 'geen' : minutesToLabel(timeTo)}
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {/* Eindtijd */}
+          <div className="px-5 py-4">
+            <label
+              htmlFor="end-by"
+              className="flex items-center gap-2 text-[10px] font-bold text-white/30 uppercase tracking-widest mb-3"
+            >
+              <Clock className="w-3 h-3" /> Klaar uiterlijk
+            </label>
+            <select
+              id="end-by"
+              value={endBy ?? ''}
+              onChange={(e) => setEndBy(e.target.value ? Number(e.target.value) : null)}
+              className="px-3 py-1.5 rounded-lg bg-white/5 text-white/80 border border-white/10 focus:border-red-500/50 focus:outline-none text-base font-medium"
+            >
+              <option value="" className="bg-neutral-900">Maakt niet uit</option>
+              {END_OPTIONS.map((m) => (
+                <option key={m} value={m} className="bg-neutral-900">
+                  {minutesToLabel(m)}
+                </option>
+              ))}
+            </select>
+            {endBy && (
+              <p className="text-[11px] text-white/25 mt-2">
+                Alleen voorstellingen die om {minutesToLabel(endBy)} afgelopen zijn. Zonder bekende speelduur blijft een voorstelling staan.
+              </p>
+            )}
           </div>
         </div>
 
@@ -820,6 +1171,7 @@ export default function CinevilleFinder() {
                   {searchTerm.trim()}
                   <span className="text-white/40">×</span>
                 </button>
+                {viewToggle}
               </div>
             )}
 
@@ -843,7 +1195,7 @@ export default function CinevilleFinder() {
                   Geen voorstellingen van “{searchTerm.trim()}”
                 </p>
                 <p className="text-white/20 text-xs mt-1.5">
-                  Gezocht van vandaag t/m {formatDate(searchDays[searchDays.length - 1])}, met de gekozen bioscopen en dagdelen.
+                  Gezocht van vandaag t/m {formatDate(searchDays[searchDays.length - 1])}, met de gekozen bioscopen, tijden en eindtijd.
                 </p>
               </div>
             )}
@@ -856,18 +1208,11 @@ export default function CinevilleFinder() {
                 {searchResults.map((day) => (
                   <div key={day.date}>
                     <h2 className="flex items-baseline gap-2 mb-2 px-1">
-                      <span className="text-sm font-bold text-white/80">{day.label}</span>
+                      <span className="text-sm font-bold text-white/80 capitalize">{day.label}</span>
                       <span className="text-xs text-white/35">{formatDate(day.date)}</span>
                     </h2>
                     <div className="rounded-2xl overflow-hidden border border-white/10 bg-white/[0.03] divide-y divide-white/[0.06]">
-                      {day.shows.map((film) =>
-                        renderShow(
-                          film,
-                          false,
-                          () => setSearchTerm(film.title),
-                          `Alleen "${film.title}" tonen`
-                        )
-                      )}
+                      {renderShowList(day.shows, null, (title) => setSearchTerm(title))}
                     </div>
                   </div>
                 ))}
@@ -883,6 +1228,8 @@ export default function CinevilleFinder() {
               <div className="flex items-center gap-2 mb-2 px-1 flex-wrap">
                 <p className="text-[10px] font-bold text-white/25 uppercase tracking-widest">
                   {filteredFilms.length} voorstelling{filteredFilms.length !== 1 ? 'en' : ''}
+                  {new Set(filteredFilms.map((f) => f.title)).size > 1 &&
+                    ` · ${new Set(filteredFilms.map((f) => f.title)).size} films`}
                 </p>
                 {selectedFilm && (
                   <button
@@ -894,6 +1241,7 @@ export default function CinevilleFinder() {
                     <span className="text-white/40">×</span>
                   </button>
                 )}
+                {viewToggle}
               </div>
             )}
 
@@ -927,15 +1275,9 @@ export default function CinevilleFinder() {
 
             {!loading && !error && filteredFilms.length > 0 && (
               <div className="rounded-2xl overflow-hidden border border-white/10 bg-white/[0.03] divide-y divide-white/[0.06]">
-                {filteredFilms.map((film) => {
-                  const isActive = selectedFilm === film.title;
-                  return renderShow(
-                    film,
-                    isActive,
-                    () => setSelectedFilm(isActive ? null : film.title),
-                    isActive ? 'Klik om filter te wissen' : `Filter op "${film.title}"`
-                  );
-                })}
+                {renderShowList(filteredFilms, selectedFilm, (title) =>
+                  setSelectedFilm(selectedFilm === title ? null : title)
+                )}
               </div>
             )}
           </section>
